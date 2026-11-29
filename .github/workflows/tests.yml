@@ -1,0 +1,106 @@
+name: Toolchain tests
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the proposed toolchain
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: ee-arch-toolchain
+          persist-credentials: false
+      - name: Check accepted vehicle revision
+        shell: bash
+        env:
+          ARCTION_VEHICLE_SHA: ${{ vars.ARCTION_VEHICLE_COMMIT }}
+        run: |
+          if [[ ! "$ARCTION_VEHICLE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'Set ARCTION_VEHICLE_COMMIT to the full Git SHA of the accepted fixture.' >&2
+            exit 2
+          fi
+      - name: Check out the accepted vehicle fixture
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ github.repository_owner }}/ee-arch-vehicel-model1
+          ref: ${{ vars.ARCTION_VEHICLE_COMMIT }}
+          path: ee-arch-vehicel-model1
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out schema fixture history
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ github.repository_owner }}/ee-arch-schema
+          path: ee-arch-schema
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out platform fixture history
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ github.repository_owner }}/ee-arch-platform
+          path: ee-arch-platform
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out domain-body fixture history
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ github.repository_owner }}/ee-arch-domain-body
+          path: ee-arch-domain-body
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out domain-adas fixture history
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ github.repository_owner }}/ee-arch-domain-adas
+          path: ee-arch-domain-adas
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pin local fixture refs to the accepted package revisions
+        shell: bash
+        run: |
+          lock=ee-arch-vehicel-model1/vehicle.lock.json
+          for package in schema platform body adas; do
+            case "$package" in
+              schema|platform) repo="ee-arch-$package" ;;
+              body|adas) repo="ee-arch-domain-$package" ;;
+            esac
+            revision="$(jq -er --arg package "$package" --arg repo "$repo" \
+              '.packages[$package] | select(.repository == $repo) | .commit' "$lock")"
+            if [[ ! "$revision" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "Invalid locked commit for $repo" >&2
+              exit 2
+            fi
+            git -C "$repo" switch --detach "$revision"
+          done
+          vehicle_source="$(jq -er '.vehicleSources.commit' "$lock")"
+          if [[ ! "$vehicle_source" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'Invalid locked vehicle source revision' >&2
+            exit 2
+          fi
+          git -C ee-arch-vehicel-model1 switch --detach "$vehicle_source"
+      - name: Run the fixture suite
+        shell: bash
+        run: |
+          log_token="$(cat /proc/sys/kernel/random/uuid)"
+          printf '::stop-commands::%s\n' "$log_token"
+          trap 'printf "::%s::\\n" "$log_token"' EXIT
+          mkdir ci-evidence
+          docker build --provenance=false -t arction-ci-tests ee-arch-toolchain 2>&1 | tee ci-evidence/docker-build.log
+          docker run --rm --network none --entrypoint python --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:/workspace:ro" -v "$GITHUB_WORKSPACE/ci-evidence:/evidence" \
+            -e HOME=/tmp -e COVERAGE_FILE=/evidence/.coverage arction-ci-tests \
+            -m pytest /opt/arction/tests -p no:cacheprovider --cov=arction \
+            --cov-report=xml:/evidence/coverage.xml --junitxml=/evidence/pytest.xml 2>&1 | tee ci-evidence/pytest.log
+      - name: Upload test evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: toolchain-test-evidence
+          path: ci-evidence/
+          if-no-files-found: ignore
