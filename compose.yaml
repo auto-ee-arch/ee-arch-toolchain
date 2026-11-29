@@ -1,0 +1,12 @@
+services:
+  arction:
+    build:
+      context: .
+      provenance: false
+    user: "${ARCTION_UID:-1000}:${ARCTION_GID:-1000}"
+    volumes:
+      - ..:/workspace
+    environment:
+      HOME: /tmp
+      COVERAGE_FILE: /tmp/.coverage
+      ARCTION_TOOLCHAIN_VERSION: "${ARCTION_TOOLCHAIN_VERSION:-}"

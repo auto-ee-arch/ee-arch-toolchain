@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "arction-toolchain"
+version = "0.1.0"
+description = "Compile, validate and review a synthetic Arction vehicle architecture"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["PyYAML==6.0.3", "jsonschema==4.26.0", "referencing==0.37.0"]
+
+[project.scripts]
+arction = "arction.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
