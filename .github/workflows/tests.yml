@@ -10,26 +10,26 @@ jobs:
   tests:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      ARCTION_VEHICLE_VERSION: ${{ vars.ARCTION_VEHICLE_VERSION || 'v0.1.0' }}
     steps:
       - name: Check out the proposed toolchain
         uses: actions/checkout@v4.2.2
         with:
           path: ee-arch-toolchain
           persist-credentials: false
-      - name: Check accepted vehicle revision
+      - name: Check accepted vehicle version
         shell: bash
-        env:
-          ARCTION_VEHICLE_SHA: ${{ vars.ARCTION_VEHICLE_COMMIT }}
         run: |
-          if [[ ! "$ARCTION_VEHICLE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo 'Set ARCTION_VEHICLE_COMMIT to the full Git SHA of the accepted fixture.' >&2
+          if [[ ! "$ARCTION_VEHICLE_VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo 'Set ARCTION_VEHICLE_VERSION to a release tag such as v0.1.0.' >&2
             exit 2
           fi
       - name: Check out the accepted vehicle fixture
         uses: actions/checkout@v4.2.2
         with:
           repository: ${{ github.repository_owner }}/ee-arch-vehicel-model1
-          ref: ${{ vars.ARCTION_VEHICLE_COMMIT }}
+          ref: refs/tags/${{ env.ARCTION_VEHICLE_VERSION }}
           path: ee-arch-vehicel-model1
           fetch-depth: 0
           persist-credentials: false
