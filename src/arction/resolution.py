@@ -18,6 +18,7 @@ from . import __version__
 
 FORMAT = "arction/v1"
 LOCK_FORMAT = "arction/lock/v1"
+RELEASE = re.compile(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 NAME = re.compile(r"[a-z][a-z0-9-]*")
 PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -230,6 +231,18 @@ def tool_identity() -> dict:
     }
 
 
+def toolchain_release() -> str | None:
+    label = os.environ.get("ARCTION_TOOLCHAIN_VERSION")
+    if not label:
+        return None
+    if not RELEASE.fullmatch(label):
+        raise ResolutionError("ARCTION_TOOLCHAIN_VERSION must use v<major>.<minor>.<hotfix>")
+    expected = f"v{__version__}"
+    if label != expected:
+        raise ResolutionError(f"ARCTION_TOOLCHAIN_VERSION {label} does not match installed release {expected}")
+    return label
+
+
 @dataclass(frozen=True)
 class InputFile:
     package: str
@@ -248,6 +261,7 @@ class Resolved:
     candidates: dict[str, str]
     vehicle_revision: str | None
     active_packages: dict
+    toolchain_release: str | None = None
 
     @property
     def provenance(self) -> dict:
@@ -261,9 +275,8 @@ class Resolved:
             "candidateRevisions": self.candidates,
             "activePackages": self.active_packages,
         }
-        tool_revision = os.environ.get("ARCTION_TOOLCHAIN_REVISION")
-        if tool_revision:
-            record["toolchainRevision"] = match(tool_revision, COMMIT, "toolchain revision")
+        if self.toolchain_release is not None:
+            record["toolchainRelease"] = self.toolchain_release
         return record
 
 
@@ -275,6 +288,7 @@ class Workspace:
         self.vehicle_dir = self.manifest_path.parent.resolve()
         self.vehicle_revision = vehicle_revision
         self.manifest_name = path_name(self.manifest_path.name, "manifest path")
+        self.toolchain_release = toolchain_release()
 
     @property
     def manifest(self) -> Manifest:
@@ -403,7 +417,9 @@ class Workspace:
             if package_schema is not None:
                 schema = package_schema
         assert schema is not None  # The manifest requires exactly one schema provider.
-        return Resolved(manifest, schema, tuple(sources), lock, candidates, vehicle_commit, active_packages)
+        return Resolved(
+            manifest, schema, tuple(sources), lock, candidates, vehicle_commit, active_packages, self.toolchain_release,
+        )
 
     def resolve_worktree(self) -> Resolved:
         if self.vehicle_revision is not None:
@@ -422,4 +438,4 @@ class Workspace:
             if package_schema is not None:
                 schema = package_schema
         assert schema is not None
-        return Resolved(manifest, schema, tuple(sources), None, {}, None, active_packages)
+        return Resolved(manifest, schema, tuple(sources), None, {}, None, active_packages, self.toolchain_release)

@@ -18,4 +18,6 @@ docker compose run --rm --entrypoint python arction -m pytest /opt/arction/tests
 
 `build` and `validate` accept `--candidate PACKAGE=COMMIT`, `--candidate-set PATH`, and `--report PATH`. Use `--worktree` to preview current source edits. Use `--vehicle-revision COMMIT` to replay an exact committed vehicle snapshot.
 
+Toolchain releases use exact `v<major>.<minor>.<hotfix>` tags, such as `v0.1.0`. For release reproduction, check out the matching toolchain tag and use the version labels recorded in the vehicle lock. Set `ARCTION_TOOLCHAIN_VERSION` to the checked-out release tag to record it in the build provenance.
+
 See the [vehicle quickstart](../ee-arch-vehicel-model1/README.md), [compiler and rules](docs/compiler.md), [artifact profiles](docs/artifact-profiles.md), and [GitHub Actions setup](docs/github-actions.md).

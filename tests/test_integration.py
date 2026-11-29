@@ -8,6 +8,7 @@ import subprocess
 import pytest
 import yaml
 
+from arction import __version__
 from arction.cli import main
 from arction.compiler import CompilationError, compile_model
 from arction.model import Component, ECU, Signal
@@ -75,6 +76,28 @@ def test_locked_build_replays_typed_relationships(project, tmp_path):
     assert inventories[0] == inventories[1]
     assert json.loads((paths[0] / "architecture.ir.json").read_bytes()) == serialized
     subprocess.run([os.sys.executable, "-m", "arction", "validate", *args], check=True)
+
+
+def test_build_records_selected_toolchain_release(project, tmp_path, monkeypatch):
+    _, args = project
+    release = f"v{__version__}"
+    monkeypatch.setenv("ARCTION_TOOLCHAIN_VERSION", release)
+    output = tmp_path / "selected-release"
+    assert main(["build", "--locked", *args, "--out", str(output)]) == 0
+    provenance = json.loads((output / "build.provenance.json").read_bytes())
+    assert provenance["toolchainRelease"] == release
+    assert provenance["lockedInputs"]["toolchain"]["version"] == __version__
+
+
+@pytest.mark.parametrize(("release", "diagnostic"), [
+    (__version__, "must use v<major>.<minor>.<hotfix>"),
+    ("v999.0.0", f"does not match installed release v{__version__}"),
+])
+def test_validation_rejects_invalid_toolchain_release(project, monkeypatch, capsys, release, diagnostic):
+    _, args = project
+    monkeypatch.setenv("ARCTION_TOOLCHAIN_VERSION", release)
+    assert main(["validate", *args]) == 1
+    assert diagnostic in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(("content", "rule"), [

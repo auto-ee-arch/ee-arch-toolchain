@@ -9,4 +9,4 @@ services:
     environment:
       HOME: /tmp
       COVERAGE_FILE: /tmp/.coverage
-      ARCTION_TOOLCHAIN_REVISION: "${ARCTION_TOOLCHAIN_REVISION:-}"
+      ARCTION_TOOLCHAIN_VERSION: "${ARCTION_TOOLCHAIN_VERSION:-}"

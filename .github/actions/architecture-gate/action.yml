@@ -4,8 +4,8 @@ inputs:
   vehicle-commit:
     description: Full Git commit ID of the accepted vehicle lock revision
     required: true
-  toolchain-commit:
-    description: Full Git commit ID of the selected toolchain
+  toolchain-version:
+    description: Release tag of the selected toolchain, such as v0.1.0
     required: true
   candidates:
     description: Manual candidate package-to-SHA mapping
@@ -21,7 +21,12 @@ runs:
         ARCTION_REPOSITORY: ${{ github.repository }}
         ARCTION_PR_MERGE: ${{ github.sha }}
         ARCTION_VEHICLE_BASELINE: ${{ inputs.vehicle-commit }}
+        ARCTION_TOOLCHAIN_VERSION: ${{ inputs.toolchain-version }}
       run: |
+        if [[ ! "$ARCTION_TOOLCHAIN_VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+          echo 'toolchain-version must be a release tag such as v0.1.0.' >&2
+          exit 2
+        fi
         pattern='^[0-9a-f]{40}$'
         baseline="$ARCTION_VEHICLE_BASELINE"
         candidate_vehicle="$ARCTION_VEHICLE_BASELINE"
@@ -57,7 +62,7 @@ runs:
         printf 'baseline=%s\ncandidate_vehicle=%s\npackage=%s\npackage_commit=%s\n' \
           "$baseline" "$candidate_vehicle" "$package" "$package_commit" >> "$GITHUB_OUTPUT"
     - name: Check out vehicle Git objects
-      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      uses: actions/checkout@v4.2.2
       with:
         repository: ${{ github.repository_owner }}/ee-arch-vehicel-model1
         ref: ${{ steps.refs.outputs.candidate_vehicle }}
@@ -65,7 +70,7 @@ runs:
         fetch-depth: 0
         persist-credentials: false
     - name: Check out schema Git objects
-      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      uses: actions/checkout@v4.2.2
       with:
         repository: ${{ github.repository_owner }}/ee-arch-schema
         ref: ${{ steps.refs.outputs.package == 'schema' && steps.refs.outputs.package_commit || '' }}
@@ -73,7 +78,7 @@ runs:
         fetch-depth: 0
         persist-credentials: false
     - name: Check out platform Git objects
-      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      uses: actions/checkout@v4.2.2
       with:
         repository: ${{ github.repository_owner }}/ee-arch-platform
         ref: ${{ steps.refs.outputs.package == 'platform' && steps.refs.outputs.package_commit || '' }}
@@ -81,7 +86,7 @@ runs:
         fetch-depth: 0
         persist-credentials: false
     - name: Check out body Git objects
-      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      uses: actions/checkout@v4.2.2
       with:
         repository: ${{ github.repository_owner }}/ee-arch-domain-body
         ref: ${{ steps.refs.outputs.package == 'body' && steps.refs.outputs.package_commit || '' }}
@@ -89,7 +94,7 @@ runs:
         fetch-depth: 0
         persist-credentials: false
     - name: Check out adas Git objects
-      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      uses: actions/checkout@v4.2.2
       with:
         repository: ${{ github.repository_owner }}/ee-arch-domain-adas
         ref: ${{ steps.refs.outputs.package == 'adas' && steps.refs.outputs.package_commit || '' }}
@@ -106,7 +111,7 @@ runs:
         ARCTION_REPOSITORY: ${{ github.repository }}
         ARCTION_EVENT: ${{ github.event_name }}
         ARCTION_DISPATCH_CANDIDATES: ${{ inputs.candidates }}
-        ARCTION_TOOLCHAIN_REVISION: ${{ inputs.toolchain-commit }}
+        ARCTION_TOOLCHAIN_VERSION: ${{ inputs.toolchain-version }}
       run: |
         candidate_file=''
         source_repo=''
@@ -146,7 +151,7 @@ runs:
           "ci-evidence/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$candidate_file" "${package_args[@]}"
     - name: Upload architecture evidence
       if: ${{ always() }}
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      uses: actions/upload-artifact@v4.6.2
       with:
         name: architecture-evidence
         path: ci-evidence/

@@ -1,6 +1,6 @@
 # Generated artifact profiles
 
-`arction build --locked` generates artifacts from the validated Architecture IR. `build.provenance.json` records the input revisions, tool versions, and output paths. `artifact.profiles.json` identifies the profiles and the source CAN bus for each DBC. Integration tests compare the generated files byte for byte across repeat builds.
+`arction build --locked` generates artifacts from the validated Architecture IR. `build.provenance.json` records the input revisions, tool versions, output paths and the release tag when `ARCTION_TOOLCHAIN_VERSION` is set. `artifact.profiles.json` identifies the profiles and the source CAN bus for each DBC. Integration tests compare the generated files byte for byte across repeat builds.
 
 | Output | Mapping |
 | --- | --- |

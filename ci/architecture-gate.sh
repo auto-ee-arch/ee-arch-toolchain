@@ -51,7 +51,7 @@ runner=(
     -v "$evidence_dir:/evidence"
     --user "$(id -u):$(id -g)"
     -e HOME=/tmp
-    -e ARCTION_TOOLCHAIN_REVISION
+    -e ARCTION_TOOLCHAIN_VERSION
     "$image"
 )
 locked_args=(

@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out the proposed toolchain
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@v4.2.2
         with:
           path: ee-arch-toolchain
           persist-credentials: false
@@ -26,7 +26,7 @@ jobs:
             exit 2
           fi
       - name: Check out the accepted vehicle fixture
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@v4.2.2
         with:
           repository: ${{ github.repository_owner }}/ee-arch-vehicel-model1
           ref: ${{ vars.ARCTION_VEHICLE_COMMIT }}
@@ -34,28 +34,28 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Check out schema fixture history
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@v4.2.2
         with:
           repository: ${{ github.repository_owner }}/ee-arch-schema
           path: ee-arch-schema
           fetch-depth: 0
           persist-credentials: false
       - name: Check out platform fixture history
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@v4.2.2
         with:
           repository: ${{ github.repository_owner }}/ee-arch-platform
           path: ee-arch-platform
           fetch-depth: 0
           persist-credentials: false
       - name: Check out domain-body fixture history
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@v4.2.2
         with:
           repository: ${{ github.repository_owner }}/ee-arch-domain-body
           path: ee-arch-domain-body
           fetch-depth: 0
           persist-credentials: false
       - name: Check out domain-adas fixture history
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@v4.2.2
         with:
           repository: ${{ github.repository_owner }}/ee-arch-domain-adas
           path: ee-arch-domain-adas
@@ -99,7 +99,7 @@ jobs:
             --cov-report=xml:/evidence/coverage.xml --junitxml=/evidence/pytest.xml 2>&1 | tee ci-evidence/pytest.log
       - name: Upload test evidence
         if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@v4.6.2
         with:
           name: toolchain-test-evidence
           path: ci-evidence/
