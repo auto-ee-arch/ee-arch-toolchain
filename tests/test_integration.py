@@ -12,8 +12,8 @@ from arction import __version__
 from arction.cli import main
 from arction.compiler import CompilationError, compile_model
 from arction.model import Component, ECU, Signal
-from arction.resolution import ResolutionError, Workspace, canonical_json, git
-from conftest import git_commit
+from arction.resolution import Manifest, ResolutionError, Workspace, canonical_json, git
+from conftest import copy_files, git_commit
 
 
 def model(inputs, sources=None):
@@ -61,10 +61,13 @@ def test_locked_build_replays_typed_relationships(project, tmp_path):
                for edge in serialized["relationships"])
     assert serialized["provenance"]["adas.motion-status"]["package"] == "adas"
     assert serialized["provenance"]["body.door-feature"]["package"] == "body"
-    assert serialized["provenance"]["vehicle.example-door-status"]["revision"] == resolved.lock["vehicleSources"]["commit"]
+    assert serialized["provenance"]["vehicle.example-door-status"]["revision"] == "HEAD"
+    assert serialized["provenance"]["adas.motion-status"]["revision"] == "v1.0.0"
+    assert resolved.lock["vehicleSources"] == {"files": ["models/model.yaml"]}
     assert set(resolved.lock["packages"]) == {"adas", "body", "platform", "schema"}
-    revisions = {item["commit"] for item in resolved.lock["packages"].values()}
-    assert len(revisions) == 4
+    for package in resolved.lock["packages"].values():
+        assert set(package) == {"repository", "version", "files"}
+        assert package["version"] == "v1.0.0"
     assert resolved.lock["packages"]["schema"]["files"] == ["models/model.yaml", "schema/model.schema.json"]
     paths = [tmp_path / "first", tmp_path / "second"]
     for path in paths:
@@ -146,47 +149,81 @@ def test_semantic_rules_accept_baseline_and_diagnose_faults(project, rule, targe
 
 
 @pytest.mark.parametrize(("fault", "diagnostic"), [
-    ("missing-commit", "cat-file"),
-    ("changed-package-files", "repository or file paths"),
+    ("missing-tag", "cannot read release tag v999.0.0"),
+    ("changed-package-files", "repository, version or file paths"),
+    ("changed-package-version", "repository, version or file paths"),
     ("changed-tool", "toolchain version labels"),
     ("changed-manifest", "does not match the manifest"),
-    ("changed-model", "differs from the locked source"),
+    ("missing-vehicle-model", "missing regular file models/model.yaml"),
+    ("legacy-lock", "Run arction lock with the arction/v2 manifest"),
     ("missing-repo", "missing Git repository"),
 ])
 def test_lock_rejects_missing_or_drifted_inputs(project, tmp_path, capsys, fault, diagnostic):
     workspace, args = project
     lock = json.loads(workspace.lock_path.read_bytes())
-    if fault == "missing-commit":
-        lock["packages"]["adas"]["commit"] = "0" * 40
+    if fault == "missing-tag":
+        manifest = yaml.safe_load(workspace.manifest_path.read_bytes())
+        manifest["packages"]["adas"]["version"] = "v999.0.0"
+        workspace.manifest_path.write_text(yaml.safe_dump(manifest))
+        lock["manifest"] = Manifest.read(workspace.manifest_path.read_bytes()).to_dict()
+        lock["packages"]["adas"]["version"] = "v999.0.0"
     elif fault == "changed-package-files":
         lock["packages"]["body"]["files"] = []
+    elif fault == "changed-package-version":
+        lock["packages"]["body"]["version"] = "v999.0.0"
     elif fault == "changed-manifest":
         content = workspace.manifest_path.read_text()
         workspace.manifest_path.write_text(content.replace("variant: demo", "variant: other"))
-    elif fault == "changed-model":
-        with (workspace.vehicle_dir / "models/model.yaml").open("a") as stream:
-            stream.write("\n# committed outside the locked inputs\n")
+    elif fault == "missing-vehicle-model":
+        (workspace.vehicle_dir / "models/model.yaml").unlink()
     elif fault == "changed-tool":
         lock["toolchain"]["python"] = "0.0.0"
+    elif fault == "legacy-lock":
+        lock["format"] = "arction/lock/v1"
     else:
         args = [*args, "--workspace", str(tmp_path / "missing-models")]
     if fault != "missing-repo":
         workspace.lock_path.write_text(canonical_json(lock))
-        revision = git_commit(workspace.vehicle_dir, "Record stale or invalid input")
-        args = [*args, "--vehicle-revision", revision]
+        git_commit(workspace.vehicle_dir, "Record stale or invalid input")
+        git(workspace.vehicle_dir, "tag", "v0.2.0")
+        args = [*args, "--vehicle-version", "v0.2.0"]
     output = tmp_path / "unbuilt"
     assert main(["build", "--locked", *args, "--out", str(output)]) != 0
     assert not output.exists()
     assert diagnostic in capsys.readouterr().err
 
 
-def test_committed_vehicle_build_never_reads_working_tree(project):
+def test_tagged_vehicle_build_never_reads_working_tree(project):
     workspace, args = project
     repo = workspace.vehicle_dir
-    commit = git(repo, "rev-parse", "HEAD").decode().strip()
+    git(repo, "tag", "v0.2.0")
     (repo / "models/model.yaml").write_text("invalid working tree")
     assert main(["validate", *args]) != 0
-    assert main(["validate", *args, "--vehicle-revision", commit]) == 0
+    assert main(["validate", *args, "--vehicle-version", "v0.2.0"]) == 0
+
+
+def test_squashed_vehicle_release_replays_without_original_history(project, tmp_path):
+    original, _args = project
+    vehicle = tmp_path / "squashed"
+    copy_files(original.vehicle_dir, vehicle, (original.manifest_path.name, original.lock_path.name, *original.manifest.models))
+    git(vehicle, "init", "-b", "main")
+    git_commit(vehicle, "Squash vehicle model and lock")
+    git(vehicle, "tag", "v0.2.0")
+    assert git(vehicle, "rev-list", "--count", "HEAD").strip() == b"1"
+    workspace = Workspace(original.root, vehicle / original.manifest_path.name, vehicle / original.lock_path.name, "v0.2.0")
+    resolved = workspace.resolve()
+    assert resolved.lock == original.resolve().lock
+    assert resolved.provenance["vehicleVersion"] == "v0.2.0"
+    assert model(resolved).to_dict()["provenance"]["vehicle.example-door-status"]["revision"] == "v0.2.0"
+
+
+def test_manifest_v1_reports_how_to_migrate(project, capsys):
+    workspace, args = project
+    manifest = workspace.manifest_path
+    manifest.write_bytes(manifest.read_bytes().replace(b"arction/v2", b"arction/v1"))
+    git_commit(workspace.vehicle_dir, "Restore old manifest format")
+    assert main(["validate", *args]) == 1
+    assert "replace each package ref with a release version" in capsys.readouterr().err
 
 
 def test_lock_accepts_a_reformatted_committed_manifest(project):
@@ -197,7 +234,7 @@ def test_lock_accepts_a_reformatted_committed_manifest(project):
     manifest.write_text("# Formatting only\n" + yaml.safe_dump(content))
     git_commit(workspace.vehicle_dir, "Reformat vehicle manifest")
     actual = workspace.resolve()
-    assert actual.vehicle_revision != original.vehicle_revision
+    assert actual.vehicle_version == original.vehicle_version == "HEAD"
     assert actual.lock == original.lock
     assert model(actual).to_dict() == model(original).to_dict()
 
@@ -214,7 +251,7 @@ def test_worktree_preview_is_explicit_and_never_uses_the_lock(project):
         workspace.create_lock()
 
 
-def test_locked_build_uses_old_commits_when_a_manifest_ref_moves(project, tmp_path):
+def test_locked_build_uses_package_tags_when_the_default_branch_moves(project, tmp_path):
     original, _args = project
     copy = tmp_path / "repositories"
     copy.mkdir()
@@ -223,11 +260,10 @@ def test_locked_build_uses_old_commits_when_a_manifest_ref_moves(project, tmp_pa
     adas_package = next(package for package in original.manifest.packages if package.key == "adas")
     adas = copy / adas_package.repository
     (adas / "models/model.yaml").write_text("invalid model on main\n")
-    changed = git_commit(adas, "Advance the model ref")
-    git(adas, "update-ref", adas_package.ref, changed)
+    git_commit(adas, "Advance the main branch")
     workspace = Workspace(copy, original.manifest_path, original.lock_path)
     assert model(workspace.resolve()).to_dict() == model(original.resolve()).to_dict()
-    assert workspace.create_lock()["packages"]["adas"]["commit"] != original.resolve().lock["packages"]["adas"]["commit"]
+    assert workspace.create_lock() == original.resolve().lock
 
 
 def test_git_hook_environment_cannot_redirect_model_lookup(project, monkeypatch):
@@ -236,12 +272,12 @@ def test_git_hook_environment_cannot_redirect_model_lookup(project, monkeypatch)
     assert workspace.create_lock()["packages"] == workspace.resolve().lock["packages"]
 
 
-def test_exact_candidate_set_fails_then_integrates(project, candidate_revisions, tmp_path):
+def test_exact_candidate_set_fails_then_integrates(project, candidate_versions, tmp_path):
     _workspace, args = project
     incompatible = tmp_path / "incompatible.json"
-    incompatible.write_text(canonical_json({"adas": candidate_revisions["adas"]}))
+    incompatible.write_text(canonical_json({"adas": candidate_versions["adas"]}))
     corrected_set = tmp_path / "corrected.json"
-    corrected_set.write_text(canonical_json(candidate_revisions))
+    corrected_set.write_text(canonical_json(candidate_versions))
     report = tmp_path / "report.json"
     bad_build = tmp_path / "bad-build"
     assert main(["build", *args, "--candidate-set", str(incompatible), "--out", str(bad_build),
@@ -264,9 +300,27 @@ def test_exact_candidate_set_fails_then_integrates(project, candidate_revisions,
         "vehicle.motion-status-binding", "vehicle.body-deployment",
     }
     provenance = json.loads((corrected / "build.provenance.json").read_bytes())
-    assert provenance["candidateRevisions"] == candidate_revisions
-    assert all(provenance["activePackages"][key]["commit"] == revision
-               for key, revision in provenance["candidateRevisions"].items())
+    assert provenance["candidateVersions"] == candidate_versions
+    assert all(provenance["activePackages"][key]["version"] == version
+               for key, version in provenance["candidateVersions"].items())
+
+
+def test_checked_out_package_head_can_pair_with_a_versioned_candidate(project, candidate_versions, tmp_path):
+    original, _args = project
+    repositories = tmp_path / "ci-repositories"
+    repositories.mkdir()
+    for package in original.manifest.packages:
+        git(repositories, "clone", "--quiet", str(original.root / package.repository))
+    git(repositories / "ee-arch-domain-adas", "switch", "--detach", candidate_versions["adas"])
+    workspace = Workspace(repositories, original.manifest_path, original.lock_path)
+    with pytest.raises(CompilationError, match="COM-002"):
+        model(workspace.resolve(candidate_head="adas"))
+    result = workspace.resolve({"body": candidate_versions["body"]}, candidate_head="adas")
+    assert result.provenance["candidateHead"] == "adas"
+    assert result.active_packages["adas"]["version"] == "HEAD"
+    assert model(result).to_dict()["provenance"]["adas.motion-status"]["revision"] == "HEAD"
+    with pytest.raises(ResolutionError, match="already selects a release tag"):
+        workspace.resolve({"adas": candidate_versions["adas"]}, candidate_head="adas")
 
 
 def test_semantic_diff_ignores_yaml_formatting(project, tmp_path, capsys):
@@ -276,8 +330,9 @@ def test_semantic_diff_ignores_yaml_formatting(project, tmp_path, capsys):
     path = workspace.vehicle_dir / "models/model.yaml"
     path.write_text("# formatting only\n" + yaml.safe_dump_all(list(yaml.safe_load_all(path.read_bytes()))))
     git_commit(workspace.vehicle_dir, "Reformat vehicle source")
+    original_lock = workspace.lock_path.read_bytes()
     assert main(["lock", *args]) == 0
-    git_commit(workspace.vehicle_dir, "Lock reformatted source")
+    assert workspace.lock_path.read_bytes() == original_lock
     assert main(["build", *args, "--out", str(reformatted)]) == 0
     capsys.readouterr()
     assert main(["diff", str(baseline / "architecture.ir.json"), str(reformatted / "architecture.ir.json")]) == 0

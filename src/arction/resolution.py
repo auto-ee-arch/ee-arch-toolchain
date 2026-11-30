@@ -1,4 +1,4 @@
-"""Read model packages from exact Git objects and enforce vehicle lockfiles."""
+"""Read version-tagged model packages and enforce vehicle lockfiles."""
 
 from __future__ import annotations
 
@@ -16,13 +16,11 @@ import yaml
 
 from . import __version__
 
-FORMAT = "arction/v1"
-LOCK_FORMAT = "arction/lock/v1"
+FORMAT = "arction/v2"
+LOCK_FORMAT = "arction/lock/v2"
 RELEASE = re.compile(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
-COMMIT = re.compile(r"[0-9a-f]{40}")
 NAME = re.compile(r"[a-z][a-z0-9-]*")
 PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
-REF = re.compile(r"refs/(heads|tags)/[A-Za-z0-9][A-Za-z0-9./_-]*")
 GIT_REPOSITORY_ENV = {
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_CONFIG", "GIT_CONFIG_COUNT",
     "GIT_CONFIG_PARAMETERS", "GIT_DIR", "GIT_GRAFT_FILE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE",
@@ -80,6 +78,12 @@ def match(value: Any, pattern: re.Pattern, label: str) -> str:
     return value
 
 
+def release_version(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not RELEASE.fullmatch(value):
+        raise ResolutionError(f"{label}: expected a release tag v<major>.<minor>.<hotfix>")
+    return value
+
+
 def path_name(value: Any, label: str) -> str:
     if not isinstance(value, str) or not all(PART.fullmatch(part) for part in value.split("/")):
         raise ResolutionError(f"{label}: expected a relative file path without traversal")
@@ -100,7 +104,7 @@ class Package:
     key: str
     repository: str
     namespace: str
-    ref: str
+    version: str
     models: tuple[str, ...]
     schema: str | None = None
 
@@ -119,7 +123,7 @@ class Manifest:
             entry = {
                 "repository": package.repository,
                 "namespace": package.namespace,
-                "ref": package.ref,
+                "version": package.version,
                 "models": list(package.models),
             }
             if package.schema is not None:
@@ -137,6 +141,11 @@ class Manifest:
     def read(cls, data: bytes) -> Manifest:
         value = parse_config(data, "manifest")
         fields(value, {"format", "vehicle", "variant", "vehicleModels", "packages"}, "manifest")
+        if value["format"] == "arction/v1":
+            raise ResolutionError(
+                "manifest uses arction/v1. Set format to arction/v2, replace each package ref with a release version, "
+                "then regenerate the lockfile with arction lock.",
+            )
         if value["format"] != FORMAT:
             raise ResolutionError(f"manifest.format: expected {FORMAT}")
         local = value["vehicleModels"]
@@ -149,7 +158,7 @@ class Manifest:
         for key, entry in sorted(entries.items()):
             label = f"manifest.packages.{key}"
             match(key, NAME, label)
-            fields(entry, {"repository", "namespace", "ref", "models"}, label, {"schema"})
+            fields(entry, {"repository", "namespace", "version", "models"}, label, {"schema"})
             schema = path_name(entry["schema"], f"{label}.schema") if "schema" in entry else None
             models = model_paths(entry["models"], f"{label}.models")
             if schema in models:
@@ -157,7 +166,7 @@ class Manifest:
             packages.append(Package(
                 key, match(entry["repository"], NAME, f"{label}.repository"),
                 match(entry["namespace"], NAME, f"{label}.namespace"),
-                match(entry["ref"], REF, f"{label}.ref"), models, schema,
+                release_version(entry["version"], f"{label}.version"), models, schema,
             ))
         if sum(package.schema is not None for package in packages) != 1:
             raise ResolutionError("manifest.packages: exactly one package must declare a schema")
@@ -194,18 +203,31 @@ def require_repo(repo: Path) -> None:
         raise ResolutionError(f"missing Git repository {repo}")
 
 
-def require_commit(repo: Path, commit: str) -> str:
-    match(commit, COMMIT, f"{repo.name} commit")
-    if git(repo, "cat-file", "-t", commit) != b"commit\n":
-        raise ResolutionError(f"{repo.name}: {commit} is not a commit")
-    return commit
+@dataclass(frozen=True)
+class Snapshot:
+    repo: Path
+    label: str
+    _object: str
 
+    @classmethod
+    def open(cls, repo: Path, label: str) -> Snapshot:
+        require_repo(repo)
+        ref = "HEAD" if label == "HEAD" else f"refs/tags/{label}"
+        try:
+            target = git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}").decode().strip()
+        except ResolutionError as exc:
+            requested = "committed HEAD" if label == "HEAD" else f"release tag {label}"
+            raise ResolutionError(f"{repo.name}: cannot read {requested}") from exc
+        return cls(repo, label, target)
 
-def git_file(repo: Path, commit: str, relative: str) -> bytes:
-    entry = git(repo, "ls-tree", commit, "--", relative)
-    if not entry.startswith((b"100644 blob ", b"100755 blob ")):
-        raise ResolutionError(f"{repo.name}@{commit}: missing regular file {relative}")
-    return git(repo, "cat-file", "blob", f"{commit}:{relative}")
+    def read(self, relative: str) -> bytes:
+        try:
+            entry = git(self.repo, "ls-tree", self._object, "--", relative)
+            if entry.startswith((b"100644 blob ", b"100755 blob ")):
+                return git(self.repo, "cat-file", "blob", f"{self._object}:{relative}")
+        except ResolutionError as exc:
+            raise ResolutionError(f"{self.repo.name}@{self.label}: cannot read {relative}") from exc
+        raise ResolutionError(f"{self.repo.name}@{self.label}: missing regular file {relative}")
 
 
 def working_file(root: Path, relative: str) -> bytes:
@@ -259,9 +281,10 @@ class Resolved:
     models: tuple[InputFile, ...]
     lock: dict | None
     candidates: dict[str, str]
-    vehicle_revision: str | None
+    vehicle_version: str | None
     active_packages: dict
     toolchain_release: str | None = None
+    candidate_head: str | None = None
 
     @property
     def provenance(self) -> dict:
@@ -270,48 +293,47 @@ class Resolved:
             "mode": "locked" if self.lock is not None else "worktree",
             "vehicle": self.manifest.vehicle,
             "variant": self.manifest.variant,
-            "vehicleRevision": self.vehicle_revision,
+            "vehicleVersion": self.vehicle_version,
             "lockedInputs": self.lock,
-            "candidateRevisions": self.candidates,
+            "candidateVersions": self.candidates,
             "activePackages": self.active_packages,
         }
         if self.toolchain_release is not None:
             record["toolchainRelease"] = self.toolchain_release
+        if self.candidate_head is not None:
+            record["candidateHead"] = self.candidate_head
         return record
 
 
 class Workspace:
-    def __init__(self, workspace: Path, manifest: Path, lock: Path, vehicle_revision: str | None = None):
+    def __init__(self, workspace: Path, manifest: Path, lock: Path, vehicle_version: str | None = None):
         self.root = workspace.resolve()
         self.manifest_path = manifest.absolute()
         self.lock_path = lock.absolute()
         self.vehicle_dir = self.manifest_path.parent.resolve()
-        self.vehicle_revision = vehicle_revision
+        self.vehicle_version = None if vehicle_version is None else release_version(vehicle_version, "vehicle version")
         self.manifest_name = path_name(self.manifest_path.name, "manifest path")
         self.toolchain_release = toolchain_release()
 
     @property
     def manifest(self) -> Manifest:
-        if self.vehicle_revision is None:
+        if self.vehicle_version is None:
             content = working_file(self.vehicle_dir, self.manifest_name)
         else:
-            content = git_file(self.vehicle_dir, self._vehicle_commit(), self.manifest_name)
+            content = self._vehicle_snapshot().read(self.manifest_name)
         return Manifest.read(content)
 
-    def _vehicle_commit(self) -> str:
-        require_repo(self.vehicle_dir)
-        if self.vehicle_revision is not None:
-            return require_commit(self.vehicle_dir, self.vehicle_revision)
-        return git(self.vehicle_dir, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    def _vehicle_snapshot(self) -> Snapshot:
+        return Snapshot.open(self.vehicle_dir, self.vehicle_version or "HEAD")
 
     def _vehicle_lock_name(self) -> str:
         if self.lock_path.parent.resolve() != self.vehicle_dir:
             raise ResolutionError("the lockfile must be in the same directory as the vehicle manifest")
         return path_name(self.lock_path.name, "lockfile path")
 
-    def _committed_vehicle_file(self, commit: str, relative: str) -> bytes:
-        content = git_file(self.vehicle_dir, commit, relative)
-        if self.vehicle_revision is None and working_file(self.vehicle_dir, relative) != content:
+    def _committed_vehicle_file(self, snapshot: Snapshot, relative: str) -> bytes:
+        content = snapshot.read(relative)
+        if self.vehicle_version is None and working_file(self.vehicle_dir, relative) != content:
             raise ResolutionError(f"vehicle file {relative} differs from HEAD; commit the change or use --worktree")
         return content
 
@@ -321,82 +343,81 @@ class Workspace:
             raise ResolutionError(f"{repo}: repository must be in the workspace")
         return repo
 
-    def read_package(self, package: Package, commit: str | None) -> tuple[tuple[InputFile, ...], bytes | None, dict]:
+    def read_package(self, package: Package, label: str | None) -> tuple[tuple[InputFile, ...], bytes | None, dict]:
         repo = self.package_repo(package)
-        record = {"repository": package.repository, "files": list(package.models)}
-        if commit is not None:
-            require_repo(repo)
-            require_commit(repo, commit)
-            record["commit"] = commit
+        snapshot = Snapshot.open(repo, label) if label is not None else None
 
         def read(path: str) -> bytes:
-            if commit is None:
-                return working_file(repo, path)
-            return git_file(repo, commit, path)
+            return working_file(repo, path) if snapshot is None else snapshot.read(path)
 
-        revision = commit or "working-tree"
+        revision = label or "working-tree"
         models = tuple(
             InputFile(package.key, package.namespace, relative, revision, read(relative))
             for relative in package.models
         )
-        schema = None
-        if package.schema is not None:
-            schema = read(package.schema)
-            record["files"].append(package.schema)
-            record["files"].sort()
+        schema = None if package.schema is None else read(package.schema)
+        record = {
+            "repository": package.repository,
+            "version": revision,
+            "files": sorted((*package.models, package.schema)) if package.schema is not None else list(package.models),
+        }
         return models, schema, record
 
     def create_lock(self) -> dict:
         self._vehicle_lock_name()
-        vehicle_commit = self._vehicle_commit()
-        manifest = Manifest.read(self._committed_vehicle_file(vehicle_commit, self.manifest_name))
+        vehicle_snapshot = self._vehicle_snapshot()
+        manifest = Manifest.read(self._committed_vehicle_file(vehicle_snapshot, self.manifest_name))
         for relative in manifest.models:
-            self._committed_vehicle_file(vehicle_commit, relative)
+            self._committed_vehicle_file(vehicle_snapshot, relative)
         packages = {}
         for package in manifest.packages:
-            repo = self.package_repo(package)
-            require_repo(repo)
-            commit = git(repo, "rev-parse", "--verify", f"{package.ref}^{{commit}}").decode().strip()
-            _, _, packages[package.key] = self.read_package(package, commit)
+            _, _, packages[package.key] = self.read_package(package, package.version)
         return {
             "format": LOCK_FORMAT,
             "manifest": manifest.to_dict(),
             "toolchain": tool_identity(),
-            "vehicleSources": {"commit": vehicle_commit, "files": list(manifest.models)},
+            "vehicleSources": {"files": list(manifest.models)},
             "packages": packages,
         }
 
-    def resolve(self, candidates: dict[str, str] | None = None) -> Resolved:
-        vehicle_commit = self._vehicle_commit()
-        manifest = Manifest.read(self._committed_vehicle_file(vehicle_commit, self.manifest_name))
+    def resolve(self, candidates: dict[str, str] | None = None, *, candidate_head: str | None = None) -> Resolved:
+        vehicle_snapshot = self._vehicle_snapshot()
+        manifest = Manifest.read(self._committed_vehicle_file(vehicle_snapshot, self.manifest_name))
         lock = parse_config(
-            self._committed_vehicle_file(vehicle_commit, self._vehicle_lock_name()), "lockfile",
+            self._committed_vehicle_file(vehicle_snapshot, self._vehicle_lock_name()), "lockfile",
         )
         fields(lock, {"format", "manifest", "toolchain", "vehicleSources", "packages"}, "lockfile")
+        if lock["format"] == "arction/lock/v1":
+            raise ResolutionError(
+                "lockfile uses arction/lock/v1. Run arction lock with the arction/v2 manifest "
+                "and commit the resulting lockfile.",
+            )
         if lock["format"] != LOCK_FORMAT or lock["manifest"] != manifest.to_dict():
             raise ResolutionError("lockfile does not match the manifest; run arction lock")
         if lock["toolchain"] != tool_identity():
             raise ResolutionError("toolchain version labels differ from the lockfile")
 
         vehicle_sources = lock["vehicleSources"]
-        fields(vehicle_sources, {"commit", "files"}, "lockfile.vehicleSources")
+        fields(vehicle_sources, {"files"}, "lockfile.vehicleSources")
         if vehicle_sources["files"] != list(manifest.models):
             raise ResolutionError("vehicle model paths differ from the lockfile; run arction lock")
-        pinned_commit = require_commit(self.vehicle_dir, vehicle_sources["commit"])
-        pinned_manifest = Manifest.read(git_file(self.vehicle_dir, pinned_commit, self.manifest_name))
-        if pinned_manifest != manifest:
-            raise ResolutionError("locked vehicle source commit does not match the manifest")
-        sources = []
-        for relative in manifest.models:
-            content = self._committed_vehicle_file(vehicle_commit, relative)
-            pinned_content = git_file(self.vehicle_dir, pinned_commit, relative)
-            if content != pinned_content:
-                raise ResolutionError(f"vehicle model {relative} differs from the locked source; run arction lock")
-            sources.append(InputFile("vehicle", manifest.namespace, relative, pinned_commit, pinned_content))
-
-        candidates = dict(candidates or {})
+        sources = [
+            InputFile(
+                "vehicle", manifest.namespace, relative, vehicle_snapshot.label,
+                self._committed_vehicle_file(vehicle_snapshot, relative),
+            )
+            for relative in manifest.models
+        ]
+        candidates = {
+            key: release_version(label, "candidate version") for key, label in (candidates or {}).items()
+        }
         keys = {package.key for package in manifest.packages}
-        unknown = candidates.keys() - keys
+        overrides = dict(candidates)
+        if candidate_head is not None:
+            if candidate_head in overrides:
+                raise ResolutionError(f"candidate package {candidate_head} already selects a release tag")
+            overrides[candidate_head] = "HEAD"
+        unknown = overrides.keys() - keys
         if unknown:
             raise ResolutionError(f"unknown candidate packages {sorted(unknown)}")
         fields(lock["packages"], keys, "lockfile.packages")
@@ -404,26 +425,25 @@ class Workspace:
         active_packages = {}
         for package in manifest.packages:
             expected = lock["packages"][package.key]
-            fields(expected, {"repository", "commit", "files"}, f"lockfile.packages.{package.key}")
-            commit = match(expected["commit"], COMMIT, f"locked {package.key} commit")
-            models, package_schema, record = self.read_package(package, commit)
+            fields(expected, {"repository", "version", "files"}, f"lockfile.packages.{package.key}")
+            models, package_schema, record = self.read_package(package, package.version)
             if expected != record:
-                raise ResolutionError(f"locked package {package.key} does not match the repository or file paths")
-            if package.key in candidates:
-                commit = match(candidates[package.key], COMMIT, f"candidate {package.key} commit")
-                models, package_schema, record = self.read_package(package, commit)
+                raise ResolutionError(f"locked package {package.key} does not match the repository, version or file paths")
+            if package.key in overrides:
+                models, package_schema, record = self.read_package(package, overrides[package.key])
             active_packages[package.key] = record
             sources.extend(models)
             if package_schema is not None:
                 schema = package_schema
         assert schema is not None  # The manifest requires exactly one schema provider.
         return Resolved(
-            manifest, schema, tuple(sources), lock, candidates, vehicle_commit, active_packages, self.toolchain_release,
+            manifest, schema, tuple(sources), lock, candidates, vehicle_snapshot.label, active_packages,
+            self.toolchain_release, candidate_head,
         )
 
     def resolve_worktree(self) -> Resolved:
-        if self.vehicle_revision is not None:
-            raise ResolutionError("worktree mode cannot select an exact vehicle revision")
+        if self.vehicle_version is not None:
+            raise ResolutionError("worktree mode cannot select a vehicle release tag")
         manifest = self.manifest
         sources = [
             InputFile("vehicle", manifest.namespace, relative, "working-tree", working_file(self.vehicle_dir, relative))

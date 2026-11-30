@@ -13,7 +13,7 @@ from .artifacts import ArtifactError, generate_artifacts
 from .compiler import CompilationError, compile_model
 from .diff import semantic_diff
 from .model import ArchitectureIR
-from .resolution import COMMIT, NAME, ResolutionError, Workspace, canonical_json, match, parse_config
+from .resolution import NAME, ResolutionError, Workspace, canonical_json, match, parse_config, release_version
 
 
 VEHICLE_MANIFEST = Path("ee-arch-vehicel-model1/vehicle.manifest.yaml")
@@ -33,18 +33,18 @@ def write_json(path: Path, value: object) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def candidate_revisions(args: argparse.Namespace) -> dict[str, str]:
+def candidate_versions(args: argparse.Namespace) -> dict[str, str]:
     entries = {}
     if args.candidate_set is not None:
         entries = parse_config(args.candidate_set.read_bytes(), str(args.candidate_set))
     for candidate in args.candidate:
-        key, sep, revision = candidate.partition("=")
+        key, sep, release = candidate.partition("=")
         if not sep or key in entries:
-            raise ResolutionError(f"candidate {candidate!r}: expected a unique PACKAGE=COMMIT")
-        entries[key] = revision
+            raise ResolutionError(f"candidate {candidate!r}: expected a unique PACKAGE=VERSION")
+        entries[key] = release
     return {
-        match(key, NAME, "candidate package"): match(revision, COMMIT, f"candidate {key}")
-        for key, revision in sorted(entries.items())
+        match(key, NAME, "candidate package"): release_version(release, f"candidate {key} version")
+        for key, release in sorted(entries.items())
     }
 
 
@@ -71,7 +71,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--version", action="version", version=__version__)
     commands = result.add_subparsers(dest="command", required=True)
     descriptions = {
-        "lock": "Resolve manifest references and write the lockfile",
+        "lock": "Verify the manifest's release tags and write the lockfile",
         "validate": "Validate a vehicle baseline, candidate set or working model",
         "build": "Compile a model and generate artifacts",
     }
@@ -84,9 +84,10 @@ def parser() -> argparse.ArgumentParser:
             mode = sub.add_mutually_exclusive_group()
             mode.add_argument("--locked", action="store_true", help="enforce the lockfile (the default)")
             mode.add_argument("--worktree", action="store_true", help="preview the current working model files")
-            sub.add_argument("--vehicle-revision", help="read vehicle inputs from this exact Git commit")
-            sub.add_argument("--candidate", action="append", default=[], metavar="PACKAGE=COMMIT")
-            sub.add_argument("--candidate-set", type=Path, help="JSON or YAML mapping of package keys to exact commits")
+            sub.add_argument("--vehicle-version", help="read vehicle inputs from an exact release tag such as v0.2.0")
+            sub.add_argument("--candidate", action="append", default=[], metavar="PACKAGE=VERSION")
+            sub.add_argument("--candidate-set", type=Path, help="JSON or YAML mapping of package keys to release tags")
+            sub.add_argument("--candidate-head", help=argparse.SUPPRESS)
             sub.add_argument("--report", type=Path, help="write a machine-readable validation report")
         if command == "build":
             sub.add_argument("--out", type=Path, help="new or empty output directory (defaults to build beside the manifest)")
@@ -119,20 +120,24 @@ def main(argv: list[str] | None = None) -> int:
             if report_path is not None and report_path.resolve().is_relative_to(output.resolve()):
                 report_path = None
                 raise ArtifactError("the validation report must be outside the build output directory")
-        workspace = Workspace(args.workspace, manifest, lockfile, getattr(args, "vehicle_revision", None))
+        workspace = Workspace(args.workspace, manifest, lockfile, getattr(args, "vehicle_version", None))
         if args.command == "lock":
             write_json(lockfile, workspace.create_lock())
             print(f"Wrote {lockfile}")
             return 0
 
-        candidates = candidate_revisions(args)
-        if args.worktree and (args.vehicle_revision or candidates or args.candidate_set is not None):
-            raise ResolutionError("--worktree cannot be combined with a vehicle revision or candidate set")
+        candidates = candidate_versions(args)
+        if args.worktree and (args.vehicle_version or args.candidate_head or candidates or args.candidate_set is not None):
+            raise ResolutionError("--worktree cannot be combined with a vehicle version or candidate selection")
         report["mode"] = "worktree" if args.worktree else "locked"
-        report["candidateRevisions"] = candidates
-        report["vehicleRevision"] = args.vehicle_revision
-        resolved = workspace.resolve_worktree() if args.worktree else workspace.resolve(candidates)
-        report["vehicleRevision"] = resolved.vehicle_revision
+        report["candidateVersions"] = candidates
+        report["vehicleVersion"] = args.vehicle_version
+        if args.candidate_head is not None:
+            report["candidateHead"] = args.candidate_head
+        resolved = workspace.resolve_worktree() if args.worktree else workspace.resolve(
+            candidates, candidate_head=args.candidate_head,
+        )
+        report["vehicleVersion"] = resolved.vehicle_version
         report["activePackages"] = resolved.active_packages
         ir = compile_model(
             resolved.models, resolved.schema, vehicle=resolved.manifest.vehicle, variant=resolved.manifest.variant,
