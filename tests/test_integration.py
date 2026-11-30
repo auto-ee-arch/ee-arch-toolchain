@@ -330,8 +330,9 @@ def test_semantic_diff_ignores_yaml_formatting(project, tmp_path, capsys):
     path = workspace.vehicle_dir / "models/model.yaml"
     path.write_text("# formatting only\n" + yaml.safe_dump_all(list(yaml.safe_load_all(path.read_bytes()))))
     git_commit(workspace.vehicle_dir, "Reformat vehicle source")
+    original_lock = workspace.lock_path.read_bytes()
     assert main(["lock", *args]) == 0
-    git_commit(workspace.vehicle_dir, "Lock reformatted source")
+    assert workspace.lock_path.read_bytes() == original_lock
     assert main(["build", *args, "--out", str(reformatted)]) == 0
     capsys.readouterr()
     assert main(["diff", str(baseline / "architecture.ir.json"), str(reformatted / "architecture.ir.json")]) == 0
