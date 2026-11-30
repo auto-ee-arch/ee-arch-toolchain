@@ -15,7 +15,6 @@ LOCK_FILE = "vehicle.lock.json"
 def git_commit(repo, message):
     git(repo, "add", ".")
     git(repo, "-c", "user.name=Arction Test", "-c", "user.email=arction@example.invalid", "commit", "-m", message)
-    return git(repo, "rev-parse", "HEAD").decode().strip()
 
 
 def copy_files(source, target, paths):
@@ -44,8 +43,8 @@ def model_repositories(fixture_root, tmp_path_factory):
         repo = root / package.repository
         copy_files(fixture_root / package.repository, repo, paths)
         git(repo, "init", "-b", "main")
-        commit = git_commit(repo, f"Synthetic {package.key} baseline")
-        git(repo, "update-ref", package.ref, commit)
+        git_commit(repo, f"Synthetic {package.key} baseline")
+        git(repo, "tag", package.version)
     return root
 
 
@@ -66,7 +65,7 @@ def project(fixture_root, model_repositories, tmp_path):
 
 
 @pytest.fixture(scope="session")
-def candidate_revisions(model_repositories):
+def candidate_versions(model_repositories):
     versions = {}
     for package in ("adas", "body"):
         repo = model_repositories / f"ee-arch-domain-{package}"
@@ -81,6 +80,8 @@ def candidate_revisions(model_repositories):
             requirement = next(spec for spec in component["spec"]["requires"] if spec["serviceRef"] == "adas.motion-status")
             requirement["version"] = "2.0.0"
         path.write_text(yaml.safe_dump_all(documents), encoding="utf-8")
-        versions[package] = git_commit(repo, f"Advance {package} motion status contract to v2")
+        versions[package] = "v2.0.0"
+        git_commit(repo, f"Advance {package} motion status contract to v2")
+        git(repo, "tag", versions[package])
         git(repo, "switch", "main")
     return versions

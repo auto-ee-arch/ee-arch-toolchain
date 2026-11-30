@@ -1,71 +1,51 @@
 name: Arction architecture gate
 description: Build the locked baseline and exact candidate set and upload review evidence
 inputs:
-  vehicle-commit:
-    description: Full Git commit ID of the accepted vehicle lock revision
+  vehicle-version:
+    description: Release tag of the accepted vehicle baseline, such as v0.2.0
     required: true
   toolchain-version:
-    description: Release tag of the selected toolchain, such as v0.1.0
+    description: Release tag of the selected toolchain, such as v0.2.0
     required: true
   candidates:
-    description: Manual candidate package-to-SHA mapping
+    description: Manual mapping from package keys to release versions
     default: ''
 runs:
   using: composite
   steps:
-    - name: Select exact vehicle and package revisions
+    - name: Select the baseline and candidate mode
       id: refs
       shell: bash
       env:
         ARCTION_EVENT: ${{ github.event_name }}
         ARCTION_REPOSITORY: ${{ github.repository }}
-        ARCTION_PR_MERGE: ${{ github.sha }}
-        ARCTION_VEHICLE_BASELINE: ${{ inputs.vehicle-commit }}
+        ARCTION_VEHICLE_VERSION: ${{ inputs.vehicle-version }}
         ARCTION_TOOLCHAIN_VERSION: ${{ inputs.toolchain-version }}
       run: |
-        if [[ ! "$ARCTION_TOOLCHAIN_VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-          echo 'toolchain-version must be a release tag such as v0.1.0.' >&2
+        pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+        if [[ ! "$ARCTION_TOOLCHAIN_VERSION" =~ $pattern || ! "$ARCTION_VEHICLE_VERSION" =~ $pattern ]]; then
+          echo 'Toolchain and vehicle versions must be release tags such as v0.2.0.' >&2
           exit 2
         fi
-        pattern='^[0-9a-f]{40}$'
-        baseline="$ARCTION_VEHICLE_BASELINE"
-        candidate_vehicle="$ARCTION_VEHICLE_BASELINE"
-        package=''
-        package_commit=''
 
-        case "${ARCTION_REPOSITORY##*/}" in
-          ee-arch-vehicel-model1)
-            if [[ "$ARCTION_EVENT" == pull_request ]]; then
-              candidate_vehicle="$ARCTION_PR_MERGE"
-            fi
-            ;;
-          ee-arch-schema) package=schema ;;
-          ee-arch-platform) package=platform ;;
-          ee-arch-domain-body) package=body ;;
-          ee-arch-domain-adas) package=adas ;;
+        case "$ARCTION_EVENT:${ARCTION_REPOSITORY##*/}" in
+          workflow_dispatch:ee-arch-vehicel-model1) mode=same ;;
+          pull_request:ee-arch-vehicel-model1) mode=vehicle-pr ;;
+          pull_request:ee-arch-schema) mode=schema ;;
+          pull_request:ee-arch-platform) mode=platform ;;
+          pull_request:ee-arch-domain-body) mode=body ;;
+          pull_request:ee-arch-domain-adas) mode=adas ;;
           *)
-            echo "Unsupported Arction repository: $ARCTION_REPOSITORY" >&2
+            echo "Unsupported Arction event or repository: $ARCTION_EVENT $ARCTION_REPOSITORY" >&2
             exit 2
             ;;
         esac
-        if [[ -n "$package" ]]; then
-          package_commit="$ARCTION_PR_MERGE"
-          if [[ "$ARCTION_EVENT" != pull_request || ! "$package_commit" =~ $pattern ]]; then
-            echo 'A model package candidate requires an exact pull-request merge SHA.' >&2
-            exit 2
-          fi
-        fi
-        if [[ ! "$baseline" =~ $pattern || ! "$candidate_vehicle" =~ $pattern ]]; then
-          echo 'The baseline and candidate vehicle snapshots must resolve to full Git commit IDs.' >&2
-          exit 2
-        fi
-        printf 'baseline=%s\ncandidate_vehicle=%s\npackage=%s\npackage_commit=%s\n' \
-          "$baseline" "$candidate_vehicle" "$package" "$package_commit" >> "$GITHUB_OUTPUT"
+        printf 'candidate_mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
     - name: Check out vehicle Git objects
       uses: actions/checkout@v4.2.2
       with:
         repository: ${{ github.repository_owner }}/ee-arch-vehicel-model1
-        ref: ${{ steps.refs.outputs.candidate_vehicle }}
+        ref: ${{ steps.refs.outputs.candidate_mode == 'vehicle-pr' && github.sha || format('refs/tags/{0}', inputs.vehicle-version) }}
         path: ee-arch-vehicel-model1
         fetch-depth: 0
         persist-credentials: false
@@ -73,7 +53,7 @@ runs:
       uses: actions/checkout@v4.2.2
       with:
         repository: ${{ github.repository_owner }}/ee-arch-schema
-        ref: ${{ steps.refs.outputs.package == 'schema' && steps.refs.outputs.package_commit || '' }}
+        ref: ${{ steps.refs.outputs.candidate_mode == 'schema' && github.sha || '' }}
         path: ee-arch-schema
         fetch-depth: 0
         persist-credentials: false
@@ -81,7 +61,7 @@ runs:
       uses: actions/checkout@v4.2.2
       with:
         repository: ${{ github.repository_owner }}/ee-arch-platform
-        ref: ${{ steps.refs.outputs.package == 'platform' && steps.refs.outputs.package_commit || '' }}
+        ref: ${{ steps.refs.outputs.candidate_mode == 'platform' && github.sha || '' }}
         path: ee-arch-platform
         fetch-depth: 0
         persist-credentials: false
@@ -89,7 +69,7 @@ runs:
       uses: actions/checkout@v4.2.2
       with:
         repository: ${{ github.repository_owner }}/ee-arch-domain-body
-        ref: ${{ steps.refs.outputs.package == 'body' && steps.refs.outputs.package_commit || '' }}
+        ref: ${{ steps.refs.outputs.candidate_mode == 'body' && github.sha || '' }}
         path: ee-arch-domain-body
         fetch-depth: 0
         persist-credentials: false
@@ -97,39 +77,28 @@ runs:
       uses: actions/checkout@v4.2.2
       with:
         repository: ${{ github.repository_owner }}/ee-arch-domain-adas
-        ref: ${{ steps.refs.outputs.package == 'adas' && steps.refs.outputs.package_commit || '' }}
+        ref: ${{ steps.refs.outputs.candidate_mode == 'adas' && github.sha || '' }}
         path: ee-arch-domain-adas
         fetch-depth: 0
         persist-credentials: false
     - name: Build and compare validated models
       shell: bash
       env:
-        ARCTION_BASELINE_SHA: ${{ steps.refs.outputs.baseline }}
-        ARCTION_CANDIDATE_SHA: ${{ steps.refs.outputs.candidate_vehicle }}
-        ARCTION_PACKAGE: ${{ steps.refs.outputs.package }}
-        ARCTION_PACKAGE_SHA: ${{ steps.refs.outputs.package_commit }}
+        ARCTION_VEHICLE_VERSION: ${{ inputs.vehicle-version }}
+        ARCTION_CANDIDATE_MODE: ${{ steps.refs.outputs.candidate_mode }}
         ARCTION_REPOSITORY: ${{ github.repository }}
         ARCTION_EVENT: ${{ github.event_name }}
         ARCTION_DISPATCH_CANDIDATES: ${{ inputs.candidates }}
         ARCTION_TOOLCHAIN_VERSION: ${{ inputs.toolchain-version }}
       run: |
         candidate_file=''
-        source_repo=''
-        package_args=()
-        if [[ -n "$ARCTION_PACKAGE" ]]; then
-          package_args+=("$ARCTION_PACKAGE=$ARCTION_PACKAGE_SHA")
-          source_repo="$GITHUB_WORKSPACE/${ARCTION_REPOSITORY##*/}"
-          source_sha="$ARCTION_PACKAGE_SHA"
-        elif [[ "$ARCTION_EVENT" == workflow_dispatch ]]; then
+        if [[ "$ARCTION_EVENT" == workflow_dispatch ]]; then
           candidate_file="ci-inputs/candidates.json"
           mkdir -p ci-inputs
           printf '%s\n' "$ARCTION_DISPATCH_CANDIDATES" > "$candidate_file"
         else
-          source_repo="$GITHUB_WORKSPACE/ee-arch-vehicel-model1"
-          source_sha="$ARCTION_CANDIDATE_SHA"
-        fi
-        if [[ -n "$source_repo" ]]; then
-          entry="$(git -C "$source_repo" ls-tree "$source_sha" -- ci/candidates.json)"
+          source_repo="$GITHUB_WORKSPACE/${ARCTION_REPOSITORY##*/}"
+          entry="$(git -C "$source_repo" ls-tree HEAD -- ci/candidates.json)"
           if [[ -n "$entry" ]]; then
             if [[ "$entry" != "100644 blob "* && "$entry" != "100755 blob "* ]]; then
               echo 'Expected ci/candidates.json to be a regular Git file.' >&2
@@ -137,7 +106,7 @@ runs:
             fi
             candidate_file="ci-inputs/candidates.json"
             mkdir -p ci-inputs
-            git -C "$source_repo" cat-file blob "$source_sha:ci/candidates.json" > "$candidate_file"
+            git -C "$source_repo" cat-file blob HEAD:ci/candidates.json > "$candidate_file"
           fi
         fi
 
@@ -147,8 +116,8 @@ runs:
         trap 'printf "::%s::\\n" "$log_token"' EXIT
         bash "$GITHUB_ACTION_PATH/../../../ci/architecture-gate.sh" \
           "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/ee-arch-toolchain" \
-          "$ARCTION_BASELINE_SHA" "$ARCTION_CANDIDATE_SHA" \
-          "ci-evidence/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$candidate_file" "${package_args[@]}"
+          "$ARCTION_VEHICLE_VERSION" "$ARCTION_CANDIDATE_MODE" \
+          "ci-evidence/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$candidate_file"
     - name: Upload architecture evidence
       if: ${{ always() }}
       uses: actions/upload-artifact@v4.6.2
